@@ -39,7 +39,9 @@ data, simple for a non-technical person.
 - Read-only pull from the real repo with the user's gh token: 148 notes, no empty texts, Inbox identical to disk;
   second pull = 1 request. No write was made to the real repo.
 - **Not verified:** how it looks in a browser (headless screenshots were blocked by the session's safety checks),
-  writes against GitHub (PUT path), offline queue on a phone, Add to Home Screen. Not published yet.
+  writes against GitHub (PUT path), offline queue on a phone, Add to Home Screen.
+- Published 2026-11-29 at the user's request: public repo `Kimina-Santuri/ngome-pocket`, GitHub Pages from main /,
+  https://kimina-santuri.github.io/ngome-pocket/ (all files return 200).
 
 ## Known limits
 
