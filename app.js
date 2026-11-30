@@ -508,9 +508,10 @@ function bindToday() {
     const text = cap.value.trim().replace(/\s*\n\s*/g, ' ');
     if (!text) return;
     const item = '- ' + text, day = ymd(new Date());
+    LS.set('capDraft', ''); cap.value = '';   // clear first: enqueue redraws the screen from the draft
     if (ui.target === 'today' && !note(day)) enqueue({ type: 'daily', day });
     enqueue({ type: 'capture', target: ui.target, item, day });
-    LS.set('capDraft', ''); toast(ui.target === 'inbox' ? 'Added to Inbox' : 'Added to today\'s journal');
+    toast(ui.target === 'inbox' ? 'Added to Inbox' : 'Added to today\'s journal');
   };
 }
 function bindCommon() {
