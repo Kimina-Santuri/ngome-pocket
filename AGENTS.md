@@ -69,3 +69,8 @@ data, simple for a non-technical person.
 - Test harness (scratchpad, not in repo): a Node `vm` run with a strict fake DOM (elements exist only if the
   view drew them) and a fake GitHub; reproduced the crash on the old code.
 - Not yet tried on the phone: tick a to-do, edit a note, offline queue, conflict copy.
+
+## 2026-11-30: Overview + themes
+
+- Overview tab and theme picker (6 palettes x light/dark) shipped (3e06629); confirmed working on the iPhone by the user ("Its perfect it works"). Summary comes from Ngome (`.ngome/pocket.json`, Round 17).
+- Visual check method: `shot.swift` (WKWebView snapshot, 390 pt wide) with a fake GitHub `fake.js`, in the scratchpad; headless Brave hangs on this Mac.
