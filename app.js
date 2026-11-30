@@ -371,7 +371,7 @@ async function loadCache() {
 }
 
 async function sync() {
-  if (!token() || state.syncing) return;
+  if (!token() || LS.get('tokenProblem', '') || state.syncing) return;
   state.syncing = true; state.error = ''; paintSync();
   try {
     await flush();
@@ -379,7 +379,7 @@ async function sync() {
     state.last = Date.now(); LS.set('lastSync', state.last);
   } catch (e) {
     state.error = e.offline ? 'offline' : e.status === 401 ? 'token' : 'error';
-    if (e.status === 401) toast('GitHub refused the token (expired?). Add a new one in Settings.');
+    if ([401, 403, 404].includes(e.status)) { LS.set('tokenProblem', accessProblem(e)); if (e.status === 401) toast('GitHub refused the token (expired?). Paste a new one.'); }
     else if (!e.offline) toast('Sync problem: ' + e.message);
   } finally { state.syncing = false; paintSync(); render(); }
 }
@@ -412,7 +412,7 @@ function route() {
 function render() {
   paintSync();
   const v = $('#view');
-  if (!token()) { v.innerHTML = setupView(); bindSetup(); setTabs(''); return; }
+  if (!token() || LS.get('tokenProblem', '')) { v.innerHTML = setupView(); bindSetup(); setTabs(''); return; }
   const r = route();
   if (r.note) { v.innerHTML = noteView(r.note); bindNote(r.note); setTabs('notes'); return; }
   ui.tab = r.tab;
@@ -650,18 +650,40 @@ function setupView() {
     <li>Permissions › Repository › <b>Contents: Read and write</b>.</li>
     <li>Generate, copy, and paste it here.</li>
   </ol>
-  <input id="tok" type="password" placeholder="github_pat_…" autocomplete="off" autocapitalize="off" spellcheck="false">
+  <input id="tok" type="password" value="${esc(token())}" placeholder="github_pat_…" autocomplete="off" autocapitalize="off" spellcheck="false">
   <button class="btn primary" id="saveTok" style="width:100%">Connect</button>
-  <p class="muted" id="tokMsg"></p></div>
+  <p class="muted" id="tokMsg">${LS.get('tokenProblem', '')}</p></div>
   <p class="muted">Tip: in Safari, Share › Add to Home Screen makes Pocket open like an app.</p></div>`;
+}
+function accessProblem(e) {
+  const body = String(e.message || '');
+  let why;
+  if (e.status === 401) why = 'GitHub doesn\'t recognise this token. Copy it again (the whole <code>github_pat_…</code> line) and paste.';
+  else if (e.status === 403 && /approv|pending/i.test(body)) why = 'The token is waiting for the organisation\'s approval. Approve it at <a href="https://github.com/organizations/' + CFG.owner + '/settings/personal-access-token-requests" target="_blank" rel="noopener">' + CFG.owner + ' › Pending requests</a>, then tap Connect again.';
+  else if (e.status === 403) why = 'The ' + CFG.owner + ' organisation blocks this token. Check <a href="https://github.com/organizations/' + CFG.owner + '/settings/personal-access-tokens" target="_blank" rel="noopener">its token settings</a> (allow fine-grained tokens), or the token\'s approval.';
+  else if (e.status === 404) why = 'The token can\'t see <b>' + CFG.owner + '/' + CFG.repo + '</b>. When making it, <b>Resource owner</b> must be <b>' + CFG.owner + '</b> (not your own account), with ' + CFG.repo + ' selected and <b>Contents: Read and write</b>. If the org needs approval, it may also be pending: <a href="https://github.com/organizations/' + CFG.owner + '/settings/personal-access-token-requests" target="_blank" rel="noopener">check requests</a>.';
+  else why = 'GitHub said ' + (e.status || '') + '.';
+  return why + '<br><span class="muted" style="font-size:12px">GitHub: ' + esc(body.slice(0, 140)) + '</span>';
 }
 function bindSetup() {
   $('#saveTok').onclick = async () => {
-    const t = $('#tok').value.trim(); if (!t) return;
-    $('#tokMsg').textContent = 'Checking…';
+    const t = $('#tok').value.trim().replace(/\s/g, ''); if (!t) return;
+    const msg = $('#tokMsg');
+    msg.innerHTML = 'Checking…';
     LS.set('token', t);
-    try { await gh(repoPath); $('#tokMsg').textContent = ''; location.hash = 'today'; render(); sync(); }
-    catch (e) { LS.del('token'); $('#tokMsg').textContent = e.offline ? 'No connection. Try again when online.' : 'GitHub said no (' + (e.status || '') + '). Check the repository and Contents permission.'; }
+    if (LS.get('token', '') !== t) {   // storage refused: Private Browsing or an in-app browser
+      msg.innerHTML = '<b>This browser won\'t save anything.</b> Private Browsing is on, or this is a browser inside another app. Open the link in Safari (normal tab), then connect again.';
+      return;
+    }
+    try {
+      await gh(repoPath);
+      msg.textContent = ''; LS.del('tokenProblem'); location.hash = 'today'; render(); sync();
+    } catch (e) {
+      if (e.offline) { msg.textContent = 'No connection to GitHub. Try again when online.'; LS.del('token'); return; }
+      msg.innerHTML = accessProblem(e);
+      LS.set('tokenProblem', msg.innerHTML);
+      if (e.status === 401) { LS.del('token'); LS.del('tokenProblem'); }   // others keep it: a fix on GitHub's side needs no re-paste
+    }
   };
 }
 function settingsView() {
