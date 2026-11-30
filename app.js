@@ -357,6 +357,11 @@ async function pull() {
   if (head !== LS.get('head', '')) {
     step('listing your notes…');
     const t = await gh(`${repoPath}/git/trees/${tree}?recursive=1`);
+    const sum = t.tree.find((e) => e.path === '.ngome/pocket.json');
+    if (sum && sum.sha !== LS.get('summarySha', '')) {
+      try { const b = await gh(`${repoPath}/git/blobs/${sum.sha}`); LS.set('summary', JSON.parse(b64decode(b.content))); LS.set('summarySha', sum.sha); }
+      catch (e) { if (e.offline) throw e; }
+    }
     files = t.tree.filter((e) => e.type === 'blob' && e.path.endsWith('.md') && !e.path.split('/').some((p) => p.startsWith('.')) && !e.path.startsWith('Private/'))
       .map((e) => ({ path: e.path, sha: e.sha }));
     step('checking which notes are new…');
@@ -432,7 +437,7 @@ function toast(msg) {
 function route() {
   const h = decodeURIComponent(location.hash.slice(1));
   if (h.startsWith('note/')) return { note: h.slice(5) };
-  if (['today', 'notes', 'todos', 'settings'].includes(h)) return { tab: h };
+  if (['today', 'overview', 'notes', 'todos', 'settings'].includes(h)) return { tab: h };
   return { tab: ui.tab };
 }
 
@@ -444,7 +449,7 @@ function render() {
   if (r.note) { v.innerHTML = noteView(r.note); bindNote(r.note); setTabs('notes'); return; }
   ui.tab = r.tab;
   setTabs(r.tab === 'settings' ? '' : r.tab);
-  v.innerHTML = r.tab === 'notes' ? notesView() : r.tab === 'todos' ? todosView() : r.tab === 'settings' ? settingsView() : todayView();
+  v.innerHTML = r.tab === 'overview' ? overviewView() : r.tab === 'notes' ? notesView() : r.tab === 'todos' ? todosView() : r.tab === 'settings' ? settingsView() : todayView();
   bindCommon();
   if (r.tab === 'today') bindToday();
   if (r.tab === 'notes') bindNotes();
@@ -477,7 +482,7 @@ function todayView() {
   ${gig ? `<div class="card"><p class="label amber">Next gig</p><a class="row" href="#note/${encodeURIComponent(gig.title)}"><span class="grow"><b>${esc(gig.venue)}</b><br><span class="muted">${dueLabel(gig.day)[0]}${gig.hasTime ? ' · ' + clock(gig.day) : ''}</span></span>›</a></div>` : ''}
   <div class="card"><p class="label">Due &amp; late</p>${due.length ? due.map(todoRow).join('') : '<p class="muted" style="margin:0">Nothing due today.</p>'}</div>
   ${doing.length ? `<div class="card"><p class="label amber">In progress</p>${doing.map(cardRow).join('')}</div>` : ''}
-  <p style="text-align:center"><a href="#settings" class="muted">Settings</a></p>`;
+  <p style="text-align:center"><a href="#settings" class="muted">Settings &amp; themes</a></p>`;
 }
 const words = (t) => (t.match(/\S+/g) || []).length;
 function todoRow(t) {
@@ -519,6 +524,87 @@ function bindCommon() {
     e.preventDefault(); e.stopPropagation(); b.classList.add('done');
     setTimeout(() => enqueue({ type: 'tick', path: b.dataset.tick, text: b.dataset.text }), 250);
   });
+}
+
+// Overview: the phone's version of Ngome's Overview. Notes come from the repo; the studio, requests, code and
+// Mac cards from .ngome/pocket.json, which Ngome on the Mac writes into the notes folder when something changes.
+function ago(iso) {
+  if (!iso) return ''; const d = new Date(iso), m = Math.round((Date.now() - d) / 60000);
+  if (m < 2) return 'just now'; if (m < 60) return m + ' min ago'; const h = Math.round(m / 60); if (h < 24) return h + ' h ago';
+  const n = Math.round(h / 24); return n === 1 ? 'yesterday' : n < 30 ? n + ' days ago' : `${d.getDate()} ${MONTHS[d.getMonth()]}`;
+}
+function journalDays() {
+  const m = new Map();
+  for (const n of NB.notes) if (n.area === 'Journal' && /^\d{4}-\d{2}-\d{2}$/.test(n.name)) m.set(n.name, words(n.text));
+  return m;
+}
+function heatmap(days, weeks = 17) {
+  const today = sod(new Date());
+  const first = addDays(today, -((today.getDay() + 6) % 7) - (weeks - 1) * 7);   // Monday, `weeks` weeks back
+  let cells = '';
+  for (let w = 0; w < weeks; w++) for (let d = 0; d < 7; d++) {
+    const day = addDays(first, w * 7 + d), key = ymd(day), n = days.get(key);
+    const lvl = day > today ? -1 : n == null ? 0 : n < 60 ? 1 : n < 200 ? 2 : n < 500 ? 3 : 4;
+    cells += `<i class="h${lvl}" style="grid-column:${w + 1};grid-row:${d + 1}" title="${key}${n != null ? ' · ' + n + ' words' : ''}"></i>`;
+  }
+  return `<div class="heat" style="grid-template-columns:repeat(${weeks},1fr)">${cells}</div>`;
+}
+function streak(days) {
+  let n = 0, d = sod(new Date()); if (!days.has(ymd(d))) d = addDays(d, -1);
+  while (days.has(ymd(d))) { n++; d = addDays(d, -1); }
+  return n;
+}
+const statusLabel = { idea: 'Idea', writing: 'Writing', producing: 'Producing', mixing: 'Mixing', mastering: 'Mastering', done: 'Done', released: 'Released' };
+function overviewView() {
+  const now = new Date(), S = LS.get('summary', null);
+  if (!NB.notes.length) return `<h1>Overview</h1><div class="empty">Sync first: your notes aren't on this phone yet.<br><br><button class="btn primary" onclick="sync()">Sync now</button></div>`;
+  const todos = openTodosByDue(), due = todos.filter((t) => t.due && sod(t.due) <= sod(now)), late = due.filter((t) => sod(t.due) < sod(now));
+  const inbox = (note('Inbox')?.text || '').split('\n').filter((l) => l.startsWith('- ') && l.trim() !== '-').length;
+  const days = journalDays(), st = streak(days);
+  const weekWords = [...Array(7)].reduce((a, _, i) => a + (days.get(ymd(addDays(now, -i))) || 0), 0);
+  const upcoming = gigs().filter((g) => sod(g.day) >= sod(now)).slice(0, 3);
+  const vit = (n, l, cls = '') => `<div class="vital ${cls}"><b>${n}</b><span>${l}</span></div>`;
+  const R = S?.requests, St = S?.studio, C = S?.code, M = S?.mac;
+  const reqTotal = R ? R.unreadMail + R.bookingsToConfirm + R.gearToConfirm + R.newEnquiries : 0;
+  const line = (n, label, href) => n ? `<div class="kv"><span>${label}</span><b class="${href ? 'amber' : ''}">${n}</b></div>` : '';
+  const latest = St?.recent?.[0];
+  return `
+  <p class="label amber">${WEEKDAYS[now.getDay()]} ${now.getDate()} ${MONTHS[now.getMonth()]}</p>
+  <h1>Overview</h1>
+  <div class="vitals">
+    ${vit(due.length, late.length ? `due · ${late.length} late` : 'due today', late.length ? 'warn' : '')}
+    ${vit(todos.length, 'to-dos')}
+    ${vit(inbox, 'in Inbox')}
+    ${vit(st, 'day streak', st ? 'good' : '')}
+  </div>
+  ${S ? `
+  <div class="card">
+    <div class="row"><p class="label amber grow" style="margin:0">Studio</p><span class="muted small">${St ? `${St.projects} projects · ${St.savedThisWeek} saved this week` : ''}</span></div>
+    ${latest ? `<div class="latest">
+      <div class="disc"></div>
+      <div class="grow"><b>${esc(latest.title)}</b><div class="muted small">${[latest.status && statusLabel[latest.status] || latest.status, latest.bpm && latest.bpm + ' BPM', latest.key].filter(Boolean).map(esc).join(' · ')}</div>
+      <div class="muted small">saved ${ago(latest.saved)}</div>${latest.note ? `<a class="small" href="#note/${encodeURIComponent(latest.note)}">${esc(latest.note)} ›</a>` : ''}</div></div>` : '<p class="muted">No sets read yet.</p>'}
+    ${(St?.recent || []).slice(1, 5).map((p) => `<div class="kv"><span>${p.note ? `<a href="#note/${encodeURIComponent(p.note)}">${esc(p.title)}</a>` : esc(p.title)}${p.status ? ` <span class="pill">${esc(statusLabel[p.status] || p.status)}</span>` : ''}</span><span class="muted small">${ago(p.saved)}</span></div>`).join('')}
+  </div>
+  <div class="card">
+    <div class="row"><p class="label ${reqTotal ? 'amber' : ''} grow" style="margin:0">New for you</p><span class="muted small">${R ? (reqTotal ? reqTotal + ' waiting' : 'all clear') : ''}</span></div>
+    ${R ? (reqTotal || R.upcomingBookings ? `
+      ${line(R.unreadMail, 'Unread emails', 1)}${line(R.bookingsToConfirm, 'Bookings to confirm', 1)}${line(R.gearToConfirm, 'Gear requests to confirm', 1)}${line(R.newEnquiries, 'New enquiries', 1)}
+      ${R.upcomingBookings ? `<div class="kv"><span>Upcoming bookings</span><b>${R.upcomingBookings}${R.nextBookingDay ? ` <span class="muted small">next ${dueLabel(parseYmd(R.nextBookingDay))[0]}</span>` : ''}</b></div>` : ''}
+      <p class="muted small" style="margin:8px 0 0">Answer them in Ngome on the Mac.</p>` : '<p class="muted" style="margin:0">Nothing waiting: inbox and bookings are clear.</p>') : '<p class="muted" style="margin:0">Not connected in Ngome yet.</p>'}
+  </div>` : `<div class="card"><p class="label">Studio &amp; requests</p><p class="muted" style="margin:0">These come from Ngome on your Mac. They appear after Ngome's next notes sync (it writes a small summary into your notes).</p></div>`}
+  <div class="card">
+    <div class="row"><p class="label grow" style="margin:0">Journal</p><span class="muted small">${days.size} entries · ${weekWords} words this week</span></div>
+    ${heatmap(days)}
+    <div class="row muted small" style="margin-top:6px"><span class="grow">17 weeks</span>less <i class="hk h1"></i><i class="hk h2"></i><i class="hk h3"></i><i class="hk h4"></i> more</div>
+  </div>
+  ${upcoming.length ? `<div class="card"><p class="label amber">Gigs</p>${upcoming.map((g) => `<a class="kv" href="#note/${encodeURIComponent(g.title)}"><span><b>${esc(g.venue)}</b></span><span class="muted small">${dueLabel(g.day)[0]}${g.hasTime ? ' · ' + clock(g.day) : ''} ›</span></a>`).join('')}</div>` : ''}
+  ${due.length ? `<div class="card"><p class="label ${late.length ? 'amber' : ''}">Due &amp; late</p>${due.slice(0, 6).map(todoRow).join('')}${due.length > 6 ? `<a class="muted small" href="#todos">${due.length - 6} more ›</a>` : ''}</div>` : ''}
+  ${S && (C || M) ? `<div class="card"><p class="label">Mac</p>
+    ${M ? `<div class="kv"><span>Free space</span><b class="${M.freeGB < 40 ? 'amber' : ''}">${M.freeGB} GB <span class="muted small">of ${M.totalGB}</span></b></div><div class="bar"><i style="width:${Math.max(2, Math.min(100, 100 - M.freeGB / M.totalGB * 100)).toFixed(0)}%"></i></div>` : ''}
+    ${C ? `<div class="kv"><span>Code projects needing attention</span><b class="${C.needAttention ? 'amber' : ''}">${C.needAttention} <span class="muted small">of ${C.projects}</span></b></div>${C.names?.length ? `<p class="muted small" style="margin:4px 0 0">${C.names.map(esc).join(', ')}</p>` : ''}` : ''}
+  </div>` : ''}
+  <p class="muted small" style="text-align:center">${S?.asOf ? `Mac summary from ${ago(S.asOf)} · ` : ''}<a href="#settings" class="muted">Settings &amp; themes</a></p>`;
 }
 
 // To-dos
@@ -718,7 +804,12 @@ function bindSetup() {
 function settingsView() {
   const q = queue().length, theme = LS.get('theme', 'system');
   return `<a class="back" href="#today">‹ Today</a><h1>Settings</h1>
-  <div class="card"><p class="label">Appearance</p><div class="seg">${['system', 'light', 'dark'].map((t) => `<button data-theme="${t}" class="${t === theme ? 'on' : ''}">${t[0].toUpperCase() + t.slice(1)}</button>`).join('')}</div></div>
+  <div class="card"><p class="label">Theme</p>
+    <div class="palettes">${Object.entries(PALETTES).map(([k, p]) => { const c = (theme === 'dark' || (theme === 'system' && darkMQ?.matches)) ? p.dark : p.light;
+      return `<button class="pal ${k === LS.get('palette', 'ngome') ? 'on' : ''}" data-palette="${k}" style="background:${c[1]};color:${c[4]};border-color:${k === LS.get('palette', 'ngome') ? c[6] : c[3]}">
+        <span class="sw"><i style="background:${c[0]}"></i><i style="background:${c[6]}"></i><i style="background:${c[7]}"></i></span>${p.name}</button>`; }).join('')}</div>
+    <p class="label" style="margin-top:14px">Light or dark</p>
+    <div class="seg">${[['system', 'Follow phone'], ['light', 'Light'], ['dark', 'Dark']].map(([t, l]) => `<button data-theme="${t}" class="${t === theme ? 'on' : ''}">${l}</button>`).join('')}</div></div>
   <div class="card"><p class="label">Sync</p><p class="muted" style="margin-top:0">${NB.notes.length} notes on this phone · ${q} change${q === 1 ? '' : 's'} waiting · last synced ${state.last ? new Date(state.last).toLocaleString() : 'never'}.</p>
     <button class="btn" id="resync">Download everything again</button></div>
   <div class="card"><p class="label">Token</p><p class="muted" style="margin-top:0">Stored only in this browser. Replace it when GitHub's expiry date comes.</p>
@@ -726,11 +817,40 @@ function settingsView() {
   <p class="muted" style="text-align:center">Ngome Pocket · ${CFG.owner}/${CFG.repo}</p>`;
 }
 function bindSettings() {
-  document.querySelectorAll('[data-theme]').forEach((b) => b.onclick = () => { LS.set('theme', b.dataset.theme); applyTheme(); render(); });
+  document.querySelectorAll('button[data-theme]').forEach((b) => b.onclick = () => { LS.set('theme', b.dataset.theme); applyTheme(); render(); });
+  document.querySelectorAll('[data-palette]').forEach((b) => b.onclick = () => { LS.set('palette', b.dataset.palette); applyTheme(); render(); });
   $('#resync').onclick = async () => { LS.del('head'); LS.del('files'); await DB.clear(); location.hash = 'today'; sync(); };
   $('#forget').onclick = () => { LS.del('token'); render(); };
 }
-function applyTheme() { const t = LS.get('theme', 'system'); if (t === 'system') document.documentElement.removeAttribute('data-theme'); else document.documentElement.setAttribute('data-theme', t); }
+// Themes: each palette has a light and a dark side; the mode (Follow phone / Light / Dark) picks one.
+// Keys: base panel raised line text dim amber (accent) teal (fine/second) red.
+const PALETTES = {
+  ngome:   { name: 'Ngome',   light: ['#f4f1ea', '#fcfbf8', '#ece8df', '#dad4c8', '#1c1f24', '#6b6f76', '#b86e00', '#0e8f80', '#c83a3a'],
+                              dark:  ['#0b0e13', '#12171e', '#191f28', '#252e39', '#e2e7ed', '#8692a2', '#f5a524', '#2dd4bf', '#ef5757'] },
+  savanna: { name: 'Savanna', light: ['#f6efe4', '#fffaf2', '#ede2d0', '#dccbb0', '#2a1f14', '#7a6a58', '#c0562b', '#5f7d2e', '#b8322a'],
+                              dark:  ['#16110c', '#1f1812', '#2a2118', '#3a2e22', '#f0e6d8', '#a8977f', '#e8834f', '#a3c25a', '#ef6a5a'] },
+  ocean:   { name: 'Ocean',   light: ['#eef4f6', '#fafdfe', '#dfe9ee', '#c8d8e0', '#10222b', '#5b707b', '#0a6e9e', '#0f8f7e', '#c43d4b'],
+                              dark:  ['#071219', '#0d1b24', '#13252f', '#1d3441', '#dcebf2', '#7f9aa8', '#3fb4e8', '#34d3b6', '#f0606e'] },
+  forest:  { name: 'Forest',  light: ['#eff3ec', '#fbfdf9', '#e1e8db', '#cbd6c2', '#17221a', '#5e6b60', '#2f7d32', '#a86b00', '#c0392b'],
+                              dark:  ['#0b120d', '#111a13', '#18241a', '#243326', '#e1ebe2', '#84978a', '#6cc36f', '#e2b84a', '#ef6a5a'] },
+  kanga:   { name: 'Kanga',   light: ['#faf3f5', '#fffbfc', '#f1e3e8', '#e3cdd5', '#24141b', '#76606a', '#c2185b', '#b37400', '#c62828'],
+                              dark:  ['#140a0f', '#1d1016', '#28161f', '#3a2230', '#f3e4ea', '#ab8f9b', '#ff5c9a', '#ffc247', '#ff6b6b'] },
+  mono:    { name: 'Mono',    light: ['#f2f2f2', '#ffffff', '#e6e6e6', '#d0d0d0', '#151515', '#6a6a6a', '#151515', '#4a4a4a', '#b3261e'],
+                              dark:  ['#0c0c0c', '#151515', '#1e1e1e', '#2c2c2c', '#ececec', '#8f8f8f', '#f2f2f2', '#b8b8b8', '#ff6b6b'] },
+};
+const VARS = ['base', 'panel', 'raised', 'line', 'text', 'dim', 'amber', 'teal', 'red'];
+const darkMQ = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+function applyTheme() {
+  const mode = LS.get('theme', 'system'), pal = PALETTES[LS.get('palette', 'ngome')] || PALETTES.ngome;
+  const dark = mode === 'dark' || (mode === 'system' && !!darkMQ?.matches);
+  const c = dark ? pal.dark : pal.light, root = document.documentElement;
+  VARS.forEach((v, i) => root.style.setProperty('--' + v, c[i]));
+  root.style.setProperty('--on-amber', dark ? c[0] : '#fff');
+  root.style.colorScheme = dark ? 'dark' : 'light';
+  root.setAttribute('data-theme', dark ? 'dark' : 'light');
+  document.querySelectorAll('meta[name="theme-color"]').forEach((m) => { m.setAttribute('content', c[0]); m.removeAttribute('media'); });
+}
+darkMQ?.addEventListener?.('change', () => applyTheme());
 
 // ---------- start ----------
 const showCrash = (m) => { state.detail = String(m).slice(0, 200); toast('Pocket hit an error: ' + state.detail); };
