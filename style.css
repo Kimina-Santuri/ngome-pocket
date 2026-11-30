@@ -24,8 +24,8 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 input, textarea { font: inherit; color: var(--text); }
 a { color: var(--amber); text-decoration: none; }
 
-.top { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; justify-content: space-between;
-  padding: 10px 16px; background: color-mix(in srgb, var(--base) 92%, transparent); backdrop-filter: blur(10px);
+.top { position: sticky; top: env(safe-area-inset-top); z-index: 5; display: flex; align-items: center; justify-content: space-between;
+  padding: 10px 16px; background: var(--base); backdrop-filter: blur(10px);
   border-bottom: 1px solid var(--line); }
 .brand { display: flex; gap: 10px; align-items: center; }
 .brand img { width: 30px; height: 30px; border-radius: 7px; }
@@ -102,3 +102,6 @@ input.search { width: 100%; border: 1px solid var(--line); border-radius: 10px; 
 .setup ol { padding-left: 20px; } .setup li { margin: 6px 0; }
 .setup input { width: 100%; border: 1px solid var(--line); border-radius: 8px; background: var(--base); padding: 11px 12px; font: 14px var(--mono); margin: 8px 0 12px; }
 .empty { text-align: center; padding: 30px 10px; color: var(--dim); }
+
+/* Home Screen app: paint the status-bar strip so the sticky header never slides under it */
+body::before { content: ''; position: fixed; top: 0; left: 0; right: 0; height: env(safe-area-inset-top); background: var(--base); z-index: 6; }

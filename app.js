@@ -21,12 +21,14 @@ const DB = {
   open() {
     if (this.db) return Promise.resolve(this.db);
     return new Promise((res) => {
+      const giveUp = setTimeout(() => res(null), 3000);
+      const done = (v) => { clearTimeout(giveUp); res(v); };
       try {
         const r = indexedDB.open('ngome-pocket', 1);
         r.onupgradeneeded = () => r.result.createObjectStore('blobs');
-        r.onsuccess = () => { this.db = r.result; res(this.db); };
-        r.onerror = () => res(null);
-      } catch { res(null); }
+        r.onsuccess = () => { this.db = r.result; done(this.db); };
+        r.onerror = () => done(null);
+      } catch { done(null); }
     });
   },
   async get(key) {
@@ -333,7 +335,7 @@ async function flush() {
 }
 
 // ---------- pulling ----------
-let state = { syncing: false, error: '', last: LS.get('lastSync', 0) };
+let state = { syncing: false, error: '', detail: '', last: LS.get('lastSync', 0) };
 async function pull() {
   const br = await gh(`${repoPath}/branches/${CFG.branch}`);
   const head = br.commit.sha, tree = br.commit.commit.tree.sha;
@@ -372,13 +374,14 @@ async function loadCache() {
 
 async function sync() {
   if (!token() || LS.get('tokenProblem', '') || state.syncing) return;
-  state.syncing = true; state.error = ''; paintSync();
+  state.syncing = true; state.error = ''; state.detail = ''; paintSync();
   try {
     await flush();
     await pull();
     state.last = Date.now(); LS.set('lastSync', state.last);
   } catch (e) {
     state.error = e.offline ? 'offline' : e.status === 401 ? 'token' : 'error';
+    state.detail = e.offline ? 'No connection to GitHub.' : String(e.message || e).slice(0, 200);
     if ([401, 403, 404].includes(e.status)) { LS.set('tokenProblem', accessProblem(e)); if (e.status === 401) toast('GitHub refused the token (expired?). Paste a new one.'); }
     else if (!e.offline) toast('Sync problem: ' + e.message);
   } finally { state.syncing = false; paintSync(); render(); }
@@ -432,7 +435,7 @@ function todayView() {
   const doing = allTodos().filter((t) => (t.column || '').toLowerCase() === 'in progress');
   const gig = gigs().find((g) => sod(g.day) >= sod(now));
   const inbox = (note('Inbox')?.text || '').split('\n').filter((l) => l.startsWith('- ') && l.trim() !== '-').length;
-  if (!NB.notes.length) return `<p class="label amber">${WEEKDAYS[now.getDay()]} ${now.getDate()} ${MONTHS[now.getMonth()]}</p><h1>Today</h1><div class="empty">${state.syncing ? 'Fetching your notes…' : 'No notes yet. Tap the sync button above.'}</div>`;
+  if (!NB.notes.length) return `<p class="label amber">${WEEKDAYS[now.getDay()]} ${now.getDate()} ${MONTHS[now.getMonth()]}</p><h1>Today</h1><div class="empty">${state.syncing ? 'Fetching your notes… (the first time takes a little while)' : `No notes on this phone yet.${state.detail ? `<br><br><b>Last sync failed:</b> ${esc(state.detail)}` : ''}<br><br><button class="btn primary" onclick="sync()">Sync now</button>`}</div>`;
   return `
   <p class="label amber">${WEEKDAYS[now.getDay()]} ${now.getDate()} ${MONTHS[now.getMonth()]}</p>
   <h1>Today</h1>
