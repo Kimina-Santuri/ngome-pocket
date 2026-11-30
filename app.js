@@ -499,6 +499,8 @@ function boardDescription(n, line) {
 }
 function bindToday() {
   const cap = $('#cap');
+  const mk0 = $('#mkToday'); if (mk0) mk0.onclick = () => { const day = ymd(new Date()); enqueue({ type: 'daily', day }); location.hash = 'note/' + encodeURIComponent(day); };
+  if (!cap) return;   // no notes yet: the capture box isn't drawn
   document.querySelectorAll('[data-target]').forEach((b) => b.onclick = () => { ui.target = b.dataset.target; LS.set('target', ui.target); LS.set('capDraft', cap.value); render(); });
   cap.oninput = () => LS.set('capDraft', cap.value);
   cap.onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('#capAdd').click(); } };
@@ -510,7 +512,6 @@ function bindToday() {
     enqueue({ type: 'capture', target: ui.target, item, day });
     LS.set('capDraft', ''); toast(ui.target === 'inbox' ? 'Added to Inbox' : 'Added to today\'s journal');
   };
-  const mk = $('#mkToday'); if (mk) mk.onclick = () => { const day = ymd(new Date()); enqueue({ type: 'daily', day }); location.hash = 'note/' + encodeURIComponent(day); };
 }
 function bindCommon() {
   document.querySelectorAll('[data-tick]').forEach((b) => b.onclick = (e) => {
@@ -702,10 +703,10 @@ function bindSetup() {
       msg.innerHTML = '<b>This browser won\'t save anything.</b> Private Browsing is on, or this is a browser inside another app. Open the link in Safari (normal tab), then connect again.';
       return;
     }
-    try {
-      await gh(repoPath);
-      msg.textContent = ''; LS.del('tokenProblem'); location.hash = 'today'; render(); sync();
-    } catch (e) {
+    let ok = false;
+    try { await gh(repoPath); ok = true; } catch (e) { var fail = e; }
+    if (ok) { LS.del('tokenProblem'); location.hash = 'today'; render(); sync(); return; }
+    { const e = fail;
       if (e.offline) { msg.textContent = 'No connection to GitHub. Try again when online.'; LS.del('token'); return; }
       msg.innerHTML = accessProblem(e);
       LS.set('tokenProblem', msg.innerHTML);
