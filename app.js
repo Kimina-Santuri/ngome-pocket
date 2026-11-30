@@ -20,25 +20,35 @@ const DB = {
   db: null,
   open() {
     if (this.db) return Promise.resolve(this.db);
-    return new Promise((res) => {
-      const giveUp = setTimeout(() => res(null), 3000);
+    if (this.broken) return Promise.resolve(null);
+    if (this.opening) return this.opening;
+    return this.opening = new Promise((res) => {
+      const giveUp = setTimeout(() => { this.broken = true; res(null); }, 3000);
       const done = (v) => { clearTimeout(giveUp); res(v); };
       try {
         const r = indexedDB.open('ngome-pocket', 1);
         r.onupgradeneeded = () => r.result.createObjectStore('blobs');
         r.onsuccess = () => { this.db = r.result; done(this.db); };
-        r.onerror = () => done(null);
-      } catch { done(null); }
+        r.onerror = () => { this.broken = true; done(null); };
+      } catch { this.broken = true; done(null); }
+    });
+  },
+  broken: false,
+  guard(work, fallback) {   // iOS Home Screen apps sometimes never answer: give up after 2 s and use memory
+    return new Promise((res) => {
+      const t = setTimeout(() => { this.broken = true; res(fallback()); }, 2000);
+      try { work((v) => { clearTimeout(t); res(v); }); } catch { clearTimeout(t); this.broken = true; res(fallback()); }
     });
   },
   async get(key) {
-    const db = await this.open(); if (!db) return mem.get(key);
-    return new Promise((res) => { const q = db.transaction('blobs').objectStore('blobs').get(key); q.onsuccess = () => res(q.result); q.onerror = () => res(undefined); });
+    if (mem.has(key)) return mem.get(key);
+    const db = this.broken ? null : await this.open(); if (!db) return mem.get(key);
+    return this.guard((ok) => { const q = db.transaction('blobs').objectStore('blobs').get(key); q.onsuccess = () => ok(q.result); q.onerror = () => ok(undefined); }, () => mem.get(key));
   },
   async put(key, val) {
     mem.set(key, val);
-    const db = await this.open(); if (!db) return;
-    return new Promise((res) => { const t = db.transaction('blobs', 'readwrite'); t.objectStore('blobs').put(val, key); t.oncomplete = res; t.onerror = res; });
+    const db = this.broken ? null : await this.open(); if (!db) return;
+    return this.guard((ok) => { const t = db.transaction('blobs', 'readwrite'); t.objectStore('blobs').put(val, key); t.oncomplete = () => ok(); t.onerror = () => ok(); }, () => {});
   },
   async clear() { mem.clear(); const db = await this.open(); if (!db) return; db.transaction('blobs', 'readwrite').objectStore('blobs').clear(); },
 };
@@ -224,8 +234,10 @@ async function gh(path, opts = {}) {
   const headers = { Authorization: 'Bearer ' + token(), Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' };
   if (opts.body) headers['Content-Type'] = 'application/json';
   let r;
-  try { r = await fetch(API + path, { ...opts, headers, cache: 'no-store' }); }
-  catch { const e = new Error('offline'); e.offline = true; throw e; }
+  const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 30000);
+  try { r = await fetch(API + path, { ...opts, headers, cache: 'no-store', signal: ctl.signal }); }
+  catch (x) { const e = new Error(ctl.signal.aborted ? 'GitHub didn\'t answer within 30 s' : 'offline'); e.offline = !ctl.signal.aborted; throw e; }
+  finally { clearTimeout(timer); }
   if (!r.ok) { const e = new Error(`${r.status}: ${(await r.text()).slice(0, 160)}`); e.status = r.status; throw e; }
   return r.status === 204 ? null : r.json();
 }
@@ -335,18 +347,23 @@ async function flush() {
 }
 
 // ---------- pulling ----------
-let state = { syncing: false, error: '', detail: '', last: LS.get('lastSync', 0) };
+let state = { syncing: false, error: '', detail: '', step: '', started: 0, last: LS.get('lastSync', 0) };
+function step(t) { state.step = t; paintSync(); const e = document.querySelector('#stepText'); if (e) e.textContent = t; }
 async function pull() {
+  step('asking GitHub for the latest version…');
   const br = await gh(`${repoPath}/branches/${CFG.branch}`);
   const head = br.commit.sha, tree = br.commit.commit.tree.sha;
   let files = LS.get('files', []);
   if (head !== LS.get('head', '')) {
+    step('listing your notes…');
     const t = await gh(`${repoPath}/git/trees/${tree}?recursive=1`);
     files = t.tree.filter((e) => e.type === 'blob' && e.path.endsWith('.md') && !e.path.split('/').some((p) => p.startsWith('.')) && !e.path.startsWith('Private/'))
       .map((e) => ({ path: e.path, sha: e.sha }));
+    step('checking which notes are new…');
     const missing = [];
     for (const f of files) if ((await DB.get(f.sha)) === undefined) missing.push(f.sha);
     for (let i = 0; i < missing.length; i += 40) {
+      step(`downloading notes ${i}/${missing.length}…`);
       const chunk = missing.slice(i, i + 40);
       const q = `{ repository(owner:"${CFG.owner}", name:"${CFG.repo}") { ${chunk.map((s, k) => `b${k}: object(oid:"${s}") { ... on Blob { text } }`).join(' ')} } }`;
       try {
@@ -368,14 +385,21 @@ async function pull() {
 async function loadCache() {
   const files = LS.get('files', []);
   const entries = await Promise.all(files.map(async (f) => ({ ...f, text: await DB.get(f.sha) })));
-  buildNotebook(entries);
+  if (entries.some((e) => e.text === undefined)) LS.del('head');   // cache lost (storage refused): download again
+  buildNotebook(entries.filter((e) => e.text !== undefined));
   for (const op of queue()) applyLocal(op);
 }
 
 async function sync() {
-  if (!token() || LS.get('tokenProblem', '') || state.syncing) return;
-  state.syncing = true; state.error = ''; state.detail = ''; paintSync();
+  if (!token()) return;
+  if (LS.get('tokenProblem', '')) { render(); return; }
+  if (state.syncing) {
+    if (Date.now() - state.started < 90000) { toast('Still syncing: ' + (state.step || 'starting')); return; }
+    state.syncing = false;   // stuck for 90 s: start over
+  }
+  state.syncing = true; state.started = Date.now(); state.error = ''; state.detail = ''; step('starting…'); render();
   try {
+    if (queue().length) step('sending your changes…');
     await flush();
     await pull();
     state.last = Date.now(); LS.set('lastSync', state.last);
@@ -383,7 +407,7 @@ async function sync() {
     state.error = e.offline ? 'offline' : e.status === 401 ? 'token' : 'error';
     state.detail = e.offline ? 'No connection to GitHub.' : String(e.message || e).slice(0, 200);
     if ([401, 403, 404].includes(e.status)) { LS.set('tokenProblem', accessProblem(e)); if (e.status === 401) toast('GitHub refused the token (expired?). Paste a new one.'); }
-    else if (!e.offline) toast('Sync problem: ' + e.message);
+    else toast('Sync problem: ' + (e.message || e));
   } finally { state.syncing = false; paintSync(); render(); }
 }
 
@@ -395,7 +419,7 @@ let ui = { tab: 'today', target: LS.get('target', 'inbox'), area: 'All', search:
 function paintSync() {
   const q = queue().length, dot = $('#syncDot'), txt = $('#syncText');
   dot.className = 'dot ' + (state.syncing ? 'busy' : state.error ? 'bad' : 'ok');
-  txt.textContent = state.syncing ? 'syncing…' : state.error === 'offline' ? (q ? `offline · ${q} waiting` : 'offline')
+  txt.textContent = state.syncing ? (state.step ? state.step.replace(/…$/, '') : 'syncing') + '…' : state.error === 'offline' ? (q ? `offline · ${q} waiting` : 'offline')
     : state.error ? 'sync problem' : q ? `${q} waiting` : state.last ? 'synced ' + clock(new Date(state.last)) : 'not synced';
 }
 
@@ -435,7 +459,7 @@ function todayView() {
   const doing = allTodos().filter((t) => (t.column || '').toLowerCase() === 'in progress');
   const gig = gigs().find((g) => sod(g.day) >= sod(now));
   const inbox = (note('Inbox')?.text || '').split('\n').filter((l) => l.startsWith('- ') && l.trim() !== '-').length;
-  if (!NB.notes.length) return `<p class="label amber">${WEEKDAYS[now.getDay()]} ${now.getDate()} ${MONTHS[now.getMonth()]}</p><h1>Today</h1><div class="empty">${state.syncing ? 'Fetching your notes… (the first time takes a little while)' : `No notes on this phone yet.${state.detail ? `<br><br><b>Last sync failed:</b> ${esc(state.detail)}` : ''}<br><br><button class="btn primary" onclick="sync()">Sync now</button>`}</div>`;
+  if (!NB.notes.length) return `<p class="label amber">${WEEKDAYS[now.getDay()]} ${now.getDate()} ${MONTHS[now.getMonth()]}</p><h1>Today</h1><div class="empty">${state.syncing ? `Fetching your notes: <span id="stepText">${esc(state.step)}</span><br><span class="muted">The first time takes up to a minute.</span>` : `No notes on this phone yet.${state.detail ? `<br><br><b>Last sync failed:</b> ${esc(state.detail)}` : ''}<br><br><button class="btn primary" onclick="sync()">Sync now</button>`}</div>`;
   return `
   <p class="label amber">${WEEKDAYS[now.getDay()]} ${now.getDate()} ${MONTHS[now.getMonth()]}</p>
   <h1>Today</h1>
@@ -707,6 +731,9 @@ function bindSettings() {
 function applyTheme() { const t = LS.get('theme', 'system'); if (t === 'system') document.documentElement.removeAttribute('data-theme'); else document.documentElement.setAttribute('data-theme', t); }
 
 // ---------- start ----------
+const showCrash = (m) => { state.detail = String(m).slice(0, 200); toast('Pocket hit an error: ' + state.detail); };
+window.addEventListener('error', (e) => showCrash(e.message));
+window.addEventListener('unhandledrejection', (e) => showCrash(e.reason?.message || e.reason));
 document.querySelectorAll('#tabs button').forEach((b) => b.onclick = () => { ui.editing = null; location.hash = b.dataset.tab; });
 $('#syncBtn').onclick = () => sync();
 window.addEventListener('hashchange', () => { ui.editing = null; render(); window.scrollTo(0, 0); });

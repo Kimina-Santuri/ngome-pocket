@@ -31,7 +31,7 @@ a { color: var(--amber); text-decoration: none; }
 .brand img { width: 30px; height: 30px; border-radius: 7px; }
 .brand b { display: block; font: 700 13px var(--mono); letter-spacing: 4px; }
 .brand span { display: block; font: 600 9px var(--mono); letter-spacing: 3px; color: var(--amber); }
-.sync { display: flex; align-items: center; gap: 7px; font: 11px var(--mono); color: var(--dim); padding: 6px 10px;
+.sync { max-width: 58vw; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; display: flex; align-items: center; gap: 7px; font: 11px var(--mono); color: var(--dim); padding: 6px 10px;
   border: 1px solid var(--line); border-radius: 20px; }
 .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--dim); }
 .dot.ok { background: var(--teal); } .dot.busy { background: var(--amber); animation: pulse 1s infinite; } .dot.bad { background: var(--red); }
